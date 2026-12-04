@@ -1,0 +1,16 @@
+# Üretilen veri (büyük; make_dataset / make_images / extract_features ile yeniden oluşur)
+data/
+*.npz
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# İşletim sistemi
+.DS_Store
+
+# Eğitilmiş modeller (büyük; eğitimle yeniden üretilir)
+*.pt
