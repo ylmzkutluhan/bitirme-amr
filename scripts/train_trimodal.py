@@ -7,6 +7,7 @@ geleneksel DSP+RF ile çift-modal (I/Q ⊕ DSP) modeline karşı kıyaslar.
   figures/confusion_trimodal.png
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -76,7 +77,9 @@ def train(model, tr, va, epochs, tri, name, device="cpu",
           ckpt_path=None, resume=False):
     opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
     sch = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    ce = nn.CrossEntropyLoss(); best, best_state, start = 0.0, None, 0
+    ce = nn.CrossEntropyLoss()
+    ce_ana = nn.CrossEntropyLoss(ignore_index=-1)   # NOISE (y_ana=-1) maskelenir
+    best, best_state, start = 0.0, None, 0
 
     # çökme sonrası devam: kaldığı epoch'tan sürdür
     if resume and ckpt_path and os.path.exists(ckpt_path):
@@ -95,7 +98,7 @@ def train(model, tr, va, epochs, tri, name, device="cpu",
                 om, oa = model(xi, xg.to(device), xf)
             else:
                 om, oa = model(xi, xf)
-            loss = ce(om, ym) + (0.3 * ce(oa, ya.to(device)) if oa is not None else 0)
+            loss = ce(om, ym) + (0.3 * ce_ana(oa, ya.to(device)) if oa is not None else 0)
             loss.backward(); opt.step()
         sch.step()
         pr, gt, _ = eval_model(model, va, tri, device)
@@ -138,11 +141,17 @@ def main():
     os.makedirs(a.out, exist_ok=True); os.makedirs(a.models, exist_ok=True)
 
     X, F, imgs, y_mod, y_ana, snr, mods, (tr_i, va_i, te_i) = load(a.data)
+    # veri setinin değişken-sps olup olmadığını metadata'dan öğren (checkpoint'e yaz)
+    random_sps = False
+    meta_path = os.path.join(a.data, "metadata.json")
+    if os.path.exists(meta_path):
+        with open(meta_path, encoding="utf-8") as f:
+            random_sps = bool(json.load(f).get("config", {}).get("signal", {}).get("random_sps", False))
     scaler = StandardScaler().fit(F[tr_i])
     np.savez(os.path.join(a.models, "feature_scaler.npz"),
              mean=scaler.mean_.astype(np.float32),
              std=np.sqrt(scaler.var_).astype(np.float32))
-    snrs = sorted(set(snr.tolist()))
+    snrs = sorted(s for s in set(snr.tolist()) if s < 90)   # NOISE sentinel (100) haric
     tr = loader(X, F, imgs, y_mod, y_ana, tr_i, scaler, a.bs, True)
     va = loader(X, F, imgs, y_mod, y_ana, va_i, scaler, a.bs, False)
     te = loader(X, F, imgs, y_mod, y_ana, te_i, scaler, a.bs, False)
@@ -185,10 +194,11 @@ def main():
     tri_acc = accuracy_score(tg, tp)
     print(f"[Trimodal-{a.backbone}] test={tri_acc*100:.1f}%")
     if tana:
-        print(f"[Trimodal-{a.backbone}] analog/sayisal={accuracy_score(tana[1], tana[0])*100:.1f}%")
+        m = tana[1] != -1                       # NOISE cerceveleri analog metrikten haric
+        print(f"[Trimodal-{a.backbone}] analog/sayisal={accuracy_score(tana[1][m], tana[0][m])*100:.1f}%")
 
     torch.save({"state_dict": tri.state_dict(), "mods": mods, "feat_dim": int(F.shape[1]),
-                "image_backbone": a.backbone},
+                "image_backbone": a.backbone, "random_sps": random_sps},
                os.path.join(a.models, f"trimodal_{a.backbone}.pt"))
 
     # Karsilastirma

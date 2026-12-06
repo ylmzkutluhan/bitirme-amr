@@ -9,6 +9,7 @@ hem de derin öğrenme modelleri için "geleneksel DSP baseline" oluşturur.
   figures/feature_importance.png
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -24,6 +25,24 @@ from amr.config import SignalConfig
 from amr.preprocessing import preprocess
 from amr.features import extract_all, FEATURE_NAMES
 
+
+def signal_cfg_from_meta(data_dir):
+    """Veri setinin üretildiği sinyal ayarlarını (özellikle random_sps) metadata'dan al."""
+    scfg = SignalConfig()
+    path = os.path.join(data_dir, "metadata.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f).get("config", {}).get("signal", {})
+        scfg = SignalConfig(
+            frame_len=s.get("frame_len", scfg.frame_len),
+            sps=s.get("sps", scfg.sps),
+            rrc_beta=s.get("rrc_beta", scfg.rrc_beta),
+            rrc_span=s.get("rrc_span", scfg.rrc_span),
+            random_sps=s.get("random_sps", scfg.random_sps),
+            sps_candidates=tuple(s.get("sps_candidates", scfg.sps_candidates)),
+        )
+    return scfg
+
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import accuracy_score, confusion_matrix
@@ -34,7 +53,9 @@ def extract(data_dir):
     X = npz["X"]; y_mod = npz["y_mod"]; y_ana = npz["y_ana"]; snr = npz["snr"]
     mods = [str(m) for m in npz["modulations"]]
     tr, va, te = npz["train_idx"], npz["val_idx"], npz["test_idx"]
-    scfg = SignalConfig()
+    scfg = signal_cfg_from_meta(data_dir)
+    if scfg.random_sps:
+        print("  (degisken sps: her cerceve icin sps kestirimi yapiliyor)")
 
     N = len(X)
     F = np.empty((N, len(FEATURE_NAMES)), dtype=np.float64)

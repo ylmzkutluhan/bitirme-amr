@@ -14,14 +14,26 @@ değerini gerçek Hz'e çevirmek için fs ile çarpın.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import numpy as np
 import torch
 
-from .config import SignalConfig
+from .config import SignalConfig, NOISE_CLASS
 from .preprocessing import preprocess, normalize_power, to_complex
 from .features import extract_all
 from .representations import constellation_image
 from .models import TriModalNet
+
+
+def spectral_flatness(x: np.ndarray) -> float:
+    """Wiener entropisi: güç spektrumunun geometrik/aritmetik ortalama oranı.
+    Düz spektrum (gürültü) -> yüksek; tepeli spektrum (sinyal) -> düşük.
+    Not: beyaz Gauss gürültüsünün tek-pencere örnek düzlüğü ~0.56 (exp(-γ))
+    civarındadır; sinyaller tipik olarak <0.4. Eşik bu ayrıma göre seçilir."""
+    P = np.abs(np.fft.fft(x)) ** 2 + 1e-12
+    gm = np.exp(np.mean(np.log(P)))
+    am = np.mean(P)
+    return float(gm / am)
 
 
 def _carrier_and_bw(x: np.ndarray):
@@ -43,12 +55,17 @@ def _carrier_and_bw(x: np.ndarray):
 class Predictor:
     def __init__(self, model_path: str, scaler_path: str,
                  scfg: SignalConfig = None, device: str = "cpu",
-                 conf_threshold: float = 0.5):
+                 conf_threshold: float = 0.5, flatness_gate: float = 0.5):
         self.scfg = scfg or SignalConfig()
         self.device = device
         self.conf_threshold = conf_threshold
+        self.flatness_gate = flatness_gate     # bunun üstü = boş kanal/gürültü
         ck = torch.load(model_path, map_location=device)
         self.mods = ck["mods"]
+        # model değişken-sps verisiyle eğitildiyse tahminde de sps kestir
+        if ck.get("random_sps") and not self.scfg.random_sps:
+            self.scfg = replace(self.scfg, random_sps=True)
+        self.has_noise_class = NOISE_CLASS in self.mods
         self.model = TriModalNet(feat_dim=ck["feat_dim"], n_mod=len(self.mods),
                                  image_backbone=ck.get("image_backbone", "small"))
         self.model.load_state_dict(ck["state_dict"])
@@ -94,10 +111,23 @@ class Predictor:
         pa = torch.softmax(logit_a, 1)[0].numpy()
         mi = int(pm.argmax()); conf = float(pm[mi])
 
-        carrier, bw = _carrier_and_bw(normalize_power(to_complex(x2)))
+        xc = normalize_power(to_complex(x2))
+        carrier, bw = _carrier_and_bw(xc)
+
+        # --- boş kanal / gürültü kararı (üç bağımsız göstergenin birleşimi) ---
+        flat = spectral_flatness(xc)
+        p_noise = float(pm[self.mods.index(NOISE_CLASS)]) if self.has_noise_class else 0.0
+        pred_is_noise = self.has_noise_class and self.mods[mi] == NOISE_CLASS
+        dsp_gate = flat >= self.flatness_gate          # spektrum düz -> gürültü
+        no_signal = bool(pred_is_noise or dsp_gate or conf < self.conf_threshold)
+
         return {
             "modulation": self.mods[mi],
             "confidence": conf,
+            "no_signal": no_signal,            # boş kanal/gürültü/belirsiz
+            "p_noise": p_noise,                # NN'in NOISE olasılığı
+            "spectral_flatness": flat,         # 1'e yakın = gürültü benzeri
+            "dsp_gate_noise": bool(dsp_gate),  # yalnız DSP kapısının kararı
             "analog": bool(pa.argmax() == 1),
             "p_analog": float(pa[1]),
             "carrier_offset": carrier,     # normalize (×fs → Hz)

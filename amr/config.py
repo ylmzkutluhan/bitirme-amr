@@ -19,18 +19,29 @@ ANALOG = ["AM-DSB", "FM"]
 
 MODULATIONS = DIGITAL_LINEAR + DIGITAL_FSK + DIGITAL_ASK + ANALOG  # 11 sınıf
 
-# Analog/sayısal üst etiketi (ikinci bir sınıflandırma görevi için işe yarar)
+# Boş kanal / bilinmeyen dalga formu için saf-gürültü sınıfı (v0.11).
+# Eğitime 12. sınıf olarak eklendiğinde model "ortada sinyal yok" diyebilir;
+# böylece gürültüyü zorla bir modülasyona atama (sahte alarm) sorunu çözülür.
+NOISE_CLASS = "NOISE"
+
+# Analog/sayısal üst etiketi (ikinci bir sınıflandırma görevi için işe yarar).
+# NOISE ne analog ne sayısaldır -> -1 (eğitimde analog başlığı kaybından maskelenir).
 ANALOG_FLAG = {m: (m in ANALOG) for m in MODULATIONS}
+ANALOG_FLAG[NOISE_CLASS] = -1
 
 
 @dataclass
 class SignalConfig:
     """Üretilen her çerçevenin temel sinyal parametreleri."""
     frame_len: int = 1024          # çerçeve başına kompleks örnek sayısı
-    sps: int = 8                   # sembol başına örnek (oversampling)
+    sps: int = 8                   # sembol başına örnek (oversampling) — nominal
     rrc_beta: float = 0.35         # RRC roll-off
     rrc_span: int = 8              # RRC filtre uzunluğu (sembol)
     fs: float = 1.0                # normalize örnekleme hızı (cycles/sample ref.)
+    # --- v0.11: değişken sembol hızı (bilinmeyen baud'a dayanıklılık) ---
+    # Opsiyoneldir (varsayılan kapalı) ki mevcut sabit-sps hattı birebir korunsun.
+    random_sps: bool = False       # üretimde her çerçeveye rastgele sps ata
+    sps_candidates: tuple = (4, 6, 8, 12, 16)  # üretim/kestirim aday kümesi
 
     @property
     def symbol_rate(self) -> float:
@@ -57,11 +68,15 @@ class ChannelConfig:
     iq_phase_max_deg: float = 5.0   # faz dengesizliği (derece, ±)
     apply_dc: bool = True
     dc_max: float = 0.05            # DC ofset büyüklüğü (sinyal gücüne göre)
+    # --- v0.11: saf-gürültü (NOISE) sınıfı için gerçekçilik ---
+    noise_dc_max: float = 0.05      # gürültü çerçevesine hafif DC sızıntısı
+    noise_color_max: float = 0.4    # hafif renklendirme (AR(1) katsayısı, ±)
 
 
 @dataclass
 class DatasetConfig:
     frames_per_class_per_snr: int = 100   # hızlı doğrulama; tam set için büyüt
+    include_noise_class: bool = True      # v0.11: eğitime NOISE (12.) sınıfı ekle
     seed: int = 2026
     out_dir: str = "data"
     signal: SignalConfig = field(default_factory=SignalConfig)

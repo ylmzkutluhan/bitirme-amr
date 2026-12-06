@@ -10,7 +10,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from amr.config import DatasetConfig
+from amr.config import DatasetConfig, SignalConfig
 from amr.dataset import build_dataset, save_dataset
 
 
@@ -20,10 +20,16 @@ def main():
                     help="sınıf ve SNR başına çerçeve sayısı")
     ap.add_argument("--out", type=str, default="data")
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--random-sps", action="store_true",
+                    help="v0.11: her çerçeveye rastgele sembol hızı (bilinmeyen baud)")
+    ap.add_argument("--no-noise-class", action="store_true",
+                    help="NOISE (12.) sınıfını ekleme")
     args = ap.parse_args()
 
+    signal = SignalConfig(random_sps=args.random_sps)
     cfg = DatasetConfig(frames_per_class_per_snr=args.frames,
-                        out_dir=args.out, seed=args.seed)
+                        out_dir=args.out, seed=args.seed, signal=signal,
+                        include_noise_class=not args.no_noise_class)
 
     t0 = time.time()
     X, y_mod, y_ana, snr, mods = build_dataset(cfg)

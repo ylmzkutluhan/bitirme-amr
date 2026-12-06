@@ -18,10 +18,11 @@ import matplotlib.pyplot as plt
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from amr.config import SignalConfig
+from amr.config import SignalConfig, NOISE_CLASS
 from amr.preprocessing import preprocess
 from amr.features import extract_all
 from amr.representations import constellation_image
+from amr.predict import spectral_flatness
 from amr.models import TriModalNet
 
 
@@ -36,7 +37,7 @@ def load_model(model_path, scaler_path):
                     image_backbone=ck.get("image_backbone", "small"))
     m.load_state_dict(ck["state_dict"]); m.eval()
     sc = np.load(scaler_path)
-    return m, ck["mods"], sc["mean"], sc["std"]
+    return m, ck["mods"], sc["mean"], sc["std"], bool(ck.get("random_sps", False))
 
 
 @torch.no_grad()
@@ -64,11 +65,22 @@ def main():
     X = d["X"][te].astype(np.float32)
     X = X / np.sqrt(np.mean(X ** 2, axis=(1, 2), keepdims=True) + 1e-12)
 
-    m, mods, mean, std = load_model(a.model, a.scaler)
-    Fte = ((F_all[te] - mean) / (std + 1e-12)).astype(np.float32)
-    pred, conf = model_conf(m, X, imgs_all[te], Fte)
+    m, mods, mean, std, random_sps = load_model(a.model, a.scaler)
+    has_noise = NOISE_CLASS in mods
+    noise_idx = mods.index(NOISE_CLASS) if has_noise else -1
+
+    # gerçek sinyaller (NOISE sınıfı hariç) üzerinde sınıflandırma başarısı
+    if has_noise:
+        sig_mask = y != noise_idx
+        X, y = X[sig_mask], y[sig_mask]
+        te_sig = te[sig_mask]
+    else:
+        te_sig = te
+    Fte = ((F_all[te_sig] - mean) / (std + 1e-12)).astype(np.float32)
+    pred, conf = model_conf(m, X, imgs_all[te_sig], Fte)
     correct = (pred == y)
-    print(f"Tum test dogrulugu: {correct.mean()*100:.1f}%  (N={len(y)})")
+    print(f"Sinyal siniflandirma dogrulugu (NOISE haric): {correct.mean()*100:.1f}%  (N={len(y)})")
+    print(f"Modelde NOISE sinifi: {'VAR' if has_noise else 'YOK'}")
 
     # --- Dogruluk vs kapsama (dusuk guvenliyi reddet) ---
     order = np.argsort(-conf)
@@ -83,10 +95,13 @@ def main():
     plt.savefig(os.path.join(a.out, "accuracy_vs_coverage.png"), dpi=120); plt.close()
 
     # --- Saf gurultu uretip modele ver ---
-    scfg = SignalConfig(); rng = np.random.default_rng(0)
+    scfg = SignalConfig(random_sps=random_sps)  # on-isleme modelin sps moduyla uyumlu
+    rng = np.random.default_rng(0)
     niq = np.empty((a.noise, 2, scfg.frame_len), np.float32)
     nimg = np.empty((a.noise, 1, 32, 32), np.float32)
     nF = np.empty((a.noise, F_all.shape[1]), np.float32)
+    nflat = np.empty(a.noise, np.float32)
+    sflat = np.empty(len(y), np.float32)
     for i in range(a.noise):
         z = (rng.standard_normal(scfg.frame_len) + 1j * rng.standard_normal(scfg.frame_len))
         x2 = np.stack([z.real, z.imag]).astype(np.float32)
@@ -95,8 +110,13 @@ def main():
         xo, sym = preprocess(x2, scfg)
         nF[i] = extract_all(xo, sym)
         nimg[i, 0] = constellation_image(sym, bins=32)
+        nflat[i] = spectral_flatness(xo)
     nF = np.nan_to_num((nF - mean) / (std + 1e-12)).astype(np.float32)
-    _, nconf = model_conf(m, niq, nimg, nF)
+    npred, nconf = model_conf(m, niq, nimg, nF)
+    # gerçek sinyal çerçevelerinin spektral düzlüğü (yanlış-ret oranı için)
+    for i in range(len(y)):
+        xo, _ = preprocess(X[i], scfg)
+        sflat[i] = spectral_flatness(xo)
 
     plt.figure(figsize=(7, 4))
     plt.hist(conf, bins=30, alpha=0.6, density=True, label="Gercek sinyal")
@@ -106,13 +126,30 @@ def main():
     plt.legend(); plt.grid(alpha=0.3); plt.tight_layout()
     plt.savefig(os.path.join(a.out, "noise_vs_signal_conf.png"), dpi=120); plt.close()
 
-    # --- Esik onerisi ---
-    print("\nEsik  | Gurultu reddi | Sinyal tutma | Tutulan dogruluk")
+    # --- GERÇEK gürültü reddi: NN NOISE sınıfı + DSP spektral-düzlük kapısı ---
+    print("\n=== Bos kanal / gurultu reddi (gercek metrik) ===")
+    if has_noise:
+        nn_rej = (npred == noise_idx).mean()
+        sig_as_noise = (pred == noise_idx).mean()  # sinyali yanlışlıkla NOISE deme
+        print(f"NN NOISE sinifi      : gurultunun %{nn_rej*100:.0f}'i NOISE olarak reddedildi; "
+              f"gercek sinyalin %{sig_as_noise*100:.1f}'i yanlislikla NOISE")
+    for g in [0.45, 0.50, 0.55]:
+        dsp_rej = (nflat >= g).mean()
+        dsp_false = (sflat >= g).mean()
+        print(f"DSP kapisi (duzluk>={g}): gurultunun %{dsp_rej*100:.0f}'i reddedildi; "
+              f"gercek sinyalin %{dsp_false*100:.1f}'i yanlis reddedildi")
+    if has_noise:
+        g = 0.50
+        combo_rej = ((npred == noise_idx) | (nflat >= g)).mean()
+        print(f"BIRLESIK (NOISE veya duzluk>={g}): gurultunun %{combo_rej*100:.0f}'i reddedildi")
+
+    # --- Güven eşiği = gerçek sinyaller arasında SEÇİCİ sınıflandırma ---
+    print("\n=== Secici siniflandirma (sadece gercek sinyaller; gurultu reddi DEGIL) ===")
+    print("Esik  | Sinyal tutma | Tutulan dogruluk")
     for T in [0.5, 0.6, 0.7, 0.8, 0.9]:
-        noise_rej = (nconf < T).mean()
         sig_keep = (conf >= T).mean()
         kept_acc = correct[conf >= T].mean() if (conf >= T).any() else 0
-        print(f" {T:.2f} | {noise_rej*100:11.0f}% | {sig_keep*100:11.0f}% | {kept_acc*100:13.1f}%")
+        print(f" {T:.2f} | {sig_keep*100:11.0f}% | {kept_acc*100:13.1f}%")
     print("\nGrafikler ->", a.out)
 
 

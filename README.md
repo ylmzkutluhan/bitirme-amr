@@ -178,3 +178,32 @@ gerçek ResNet-18 topolojisine (`ConstResNet18`) yükseltildi.
 
 Eğitilmiş modeller: `models/multimodal.pt` (çift-modal), `models/trimodal.pt`.
 Tam veri seti (~115k) + ResNet-50 karşılaştırması GPU'lu makinede çalıştırılmalı.
+
+---
+
+## v0.11 — saha güvenliği: boş-kanal reddi + değişken sembol hızı
+
+Önceki sürümlerde model, antende yayın yokken bile gürültüyü zorla bir
+modülasyona atıyordu (sahte alarm). v0.11 bunu iki bağımsız mekanizmayla çözer:
+
+1. **NOISE (12.) sınıfı** — eğitime saf-gürültü çerçeveleri eklenir (AWGN +
+   hafif renklendirme + DC sızıntısı). Model artık "sinyal yok" diyebilir.
+   `make_dataset.py` ile varsayılan açık (`--no-noise-class` ile kapatılır).
+2. **DSP spektral-düzlük kapısı** — NN'den bağımsız, `predict.py` içinde. Beyaz
+   gürültünün spektral düzlüğü ~0.54; gerçek sinyaller <0.05. Eşik (varsayılan
+   0.5) üstü anında "boş kanal" olarak işaretlenir.
+
+Ayrıca **değişken sembol hızı** (opsiyonel, `make_dataset.py --random-sps`):
+üretimde her çerçeveye farklı sps atanır; `preprocess` aday-arama (zamanlama
+göz-açıklığı) ile sps'i kestirir. Model dosyasına `random_sps` bayrağı yazılır,
+`Predictor` bunu otomatik algılar. **Not:** değişken-sps, baş doğruluğu
+etkileyebilir; benimsemeden önce sabit-sps sürümle A/B karşılaştırın.
+
+`predict()` artık `no_signal`, `p_noise`, `spectral_flatness`, `dsp_gate_noise`
+alanlarını da döndürür. `evaluate_rejection.py` gerçek gürültü reddini (NN NOISE
++ DSP kapısı) ve ayrı olarak seçici-sınıflandırma eğrisini raporlar.
+
+> **Önemli düzeltme:** `accuracy_vs_coverage` eğrisi *gürültü reddi değil*,
+> gerçek sinyaller arasında **seçici sınıflandırma** başarısıdır (belirsizleri
+> eleyerek doğruluğu artırma). Boş-kanal reddi yalnızca NOISE sınıfı + DSP
+> kapısıyla ölçülür.

@@ -5,6 +5,7 @@ aynıdır; indeks sırası veri seti ile birebir aynı tutulur.
 Üretir: data/const_images.npz  (imgs: (N, bins, bins) float32)
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -17,6 +18,24 @@ from amr.preprocessing import preprocess
 from amr.representations import constellation_image
 
 
+def signal_cfg_from_meta(data_dir):
+    """Veri setinin üretildiği sinyal ayarlarını (özellikle random_sps) metadata'dan al."""
+    scfg = SignalConfig()
+    path = os.path.join(data_dir, "metadata.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            s = json.load(f).get("config", {}).get("signal", {})
+        scfg = SignalConfig(
+            frame_len=s.get("frame_len", scfg.frame_len),
+            sps=s.get("sps", scfg.sps),
+            rrc_beta=s.get("rrc_beta", scfg.rrc_beta),
+            rrc_span=s.get("rrc_span", scfg.rrc_span),
+            random_sps=s.get("random_sps", scfg.random_sps),
+            sps_candidates=tuple(s.get("sps_candidates", scfg.sps_candidates)),
+        )
+    return scfg
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="data")
@@ -25,7 +44,9 @@ def main():
 
     npz = np.load(os.path.join(args.data, "amr_dataset.npz"), allow_pickle=True)
     X = npz["X"]
-    scfg = SignalConfig()
+    scfg = signal_cfg_from_meta(args.data)
+    if scfg.random_sps:
+        print("  (degisken sps: her cerceve icin sps kestirimi yapiliyor)")
 
     N = len(X)
     imgs = np.empty((N, args.bins, args.bins), dtype=np.float32)
