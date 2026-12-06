@@ -55,39 +55,59 @@ def loader(X, F, imgs, y_mod, y_ana, idx, scaler, bs, shuffle):
     return DataLoader(ds, batch_size=bs, shuffle=shuffle)
 
 
-def eval_model(model, ld, tri):
+def eval_model(model, ld, tri, device="cpu"):
     model.eval(); preds, gts, ap, ag = [], [], [], []
     with torch.no_grad():
         for xi, xg, xf, ym, ya in ld:
+            xi, xf = xi.to(device), xf.to(device)
             if tri:
-                om, oa = model(xi, xg, xf)
+                om, oa = model(xi, xg.to(device), xf)
             else:
                 om, oa = model(xi, xf)
-            preds.append(om.argmax(1).numpy()); gts.append(ym.numpy())
+            preds.append(om.argmax(1).cpu().numpy()); gts.append(ym.numpy())
             if oa is not None:
-                ap.append(oa.argmax(1).numpy()); ag.append(ya.numpy())
+                ap.append(oa.argmax(1).cpu().numpy()); ag.append(ya.numpy())
     preds = np.concatenate(preds); gts = np.concatenate(gts)
     ana = (np.concatenate(ap), np.concatenate(ag)) if ap else None
     return preds, gts, ana
 
 
-def train(model, tr, va, epochs, tri, name):
+def train(model, tr, va, epochs, tri, name, device="cpu",
+          ckpt_path=None, resume=False):
     opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
     sch = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    ce = nn.CrossEntropyLoss(); best, best_state = 0.0, None
-    for ep in range(epochs):
+    ce = nn.CrossEntropyLoss(); best, best_state, start = 0.0, None, 0
+
+    # çökme sonrası devam: kaldığı epoch'tan sürdür
+    if resume and ckpt_path and os.path.exists(ckpt_path):
+        c = torch.load(ckpt_path, map_location=device)
+        model.load_state_dict(c["model"]); opt.load_state_dict(c["opt"])
+        sch.load_state_dict(c["sch"]); start = c["epoch"] + 1
+        best, best_state = c["best"], c["best_state"]
+        print(f"[{name}] {start}. epoch'tan devam ediliyor (en iyi={best*100:.1f}%)")
+
+    for ep in range(start, epochs):
         model.train(); t0 = time.time()
         for xi, xg, xf, ym, ya in tr:
+            xi, xf, ym = xi.to(device), xf.to(device), ym.to(device)
             opt.zero_grad()
-            om, oa = (model(xi, xg, xf) if tri else model(xi, xf))
-            loss = ce(om, ym) + (0.3 * ce(oa, ya) if oa is not None else 0)
+            if tri:
+                om, oa = model(xi, xg.to(device), xf)
+            else:
+                om, oa = model(xi, xf)
+            loss = ce(om, ym) + (0.3 * ce(oa, ya.to(device)) if oa is not None else 0)
             loss.backward(); opt.step()
         sch.step()
-        pr, gt, _ = eval_model(model, va, tri)
+        pr, gt, _ = eval_model(model, va, tri, device)
         acc = accuracy_score(gt, pr)
         if acc > best:
-            best, best_state = acc, {k: v.clone() for k, v in model.state_dict().items()}
+            best, best_state = acc, {k: v.detach().cpu().clone()
+                                     for k, v in model.state_dict().items()}
         print(f"[{name}] ep {ep+1}/{epochs} val={acc*100:.1f}% ({time.time()-t0:.0f}s)")
+        if ckpt_path:  # her epoch sonunda checkpoint (çökmeye karşı)
+            torch.save({"epoch": ep, "model": model.state_dict(),
+                        "opt": opt.state_dict(), "sch": sch.state_dict(),
+                        "best": best, "best_state": best_state}, ckpt_path)
     if best_state:
         model.load_state_dict(best_state)
     return model
@@ -109,11 +129,19 @@ def main():
     ap.add_argument("--compare", default="",
                     help="karsilastirmaya eklenecek onceki trimodal model dosyasi")
     ap.add_argument("--compare-backbone", choices=["small", "resnet18"], default="small")
+    ap.add_argument("--resume", action="store_true",
+                    help="checkpoint varsa kaldığı epoch'tan devam et")
     a = ap.parse_args()
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Cihaz: {device}" + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else " (CPU)"))
     os.makedirs(a.out, exist_ok=True); os.makedirs(a.models, exist_ok=True)
 
     X, F, imgs, y_mod, y_ana, snr, mods, (tr_i, va_i, te_i) = load(a.data)
     scaler = StandardScaler().fit(F[tr_i])
+    np.savez(os.path.join(a.models, "feature_scaler.npz"),
+             mean=scaler.mean_.astype(np.float32),
+             std=np.sqrt(scaler.var_).astype(np.float32))
     snrs = sorted(set(snr.tolist()))
     tr = loader(X, F, imgs, y_mod, y_ana, tr_i, scaler, a.bs, True)
     va = loader(X, F, imgs, y_mod, y_ana, va_i, scaler, a.bs, False)
@@ -130,9 +158,10 @@ def main():
     # Cift-modal (I/Q + DSP) — istege bagli
     bi_snr = None
     if not a.skip_bimodal:
-        bi = MultimodalNet(feat_dim=F.shape[1], n_mod=len(mods))
-        bi = train(bi, tr, va, a.epochs, tri=False, name="Bimodal")
-        bp, bg, _ = eval_model(bi, te, tri=False)
+        bi = MultimodalNet(feat_dim=F.shape[1], n_mod=len(mods)).to(device)
+        bi = train(bi, tr, va, a.epochs, tri=False, name="Bimodal", device=device,
+                   ckpt_path=os.path.join(a.models, "bimodal_ckpt.pt"), resume=a.resume)
+        bp, bg, _ = eval_model(bi, te, tri=False, device=device)
         bi_snr = per_snr(bp, bg, snr[te_i], snrs)
         print(f"[Bimodal] test={accuracy_score(bg, bp)*100:.1f}%")
 
@@ -141,16 +170,17 @@ def main():
     if a.compare and os.path.exists(a.compare):
         ck = torch.load(a.compare, map_location="cpu")
         pm = TriModalNet(feat_dim=ck["feat_dim"], n_mod=len(ck["mods"]),
-                         image_backbone=a.compare_backbone)
+                         image_backbone=a.compare_backbone).to(device)
         pm.load_state_dict(ck["state_dict"])
-        pp, pg, _ = eval_model(pm, te, tri=True)
+        pp, pg, _ = eval_model(pm, te, tri=True, device=device)
         prior_snr = per_snr(pp, pg, snr[te_i], snrs)
         print(f"[Onceki trimodal ({a.compare_backbone})] test={accuracy_score(pg, pp)*100:.1f}%")
 
     # Uc-modal (I/Q + goruntu + DSP) — secili omurga
-    tri = TriModalNet(feat_dim=F.shape[1], n_mod=len(mods), image_backbone=a.backbone)
-    tri = train(tri, tr, va, a.epochs, tri=True, name=f"Trimodal-{a.backbone}")
-    tp, tg, tana = eval_model(tri, te, tri=True)
+    tri = TriModalNet(feat_dim=F.shape[1], n_mod=len(mods), image_backbone=a.backbone).to(device)
+    tri = train(tri, tr, va, a.epochs, tri=True, name=f"Trimodal-{a.backbone}", device=device,
+                ckpt_path=os.path.join(a.models, f"trimodal_{a.backbone}_ckpt.pt"), resume=a.resume)
+    tp, tg, tana = eval_model(tri, te, tri=True, device=device)
     tri_snr = per_snr(tp, tg, snr[te_i], snrs)
     tri_acc = accuracy_score(tg, tp)
     print(f"[Trimodal-{a.backbone}] test={tri_acc*100:.1f}%")

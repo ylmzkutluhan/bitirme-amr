@@ -51,6 +51,12 @@ class ChannelConfig:
     fading_max_delay: int = 6       # maks. gecikme (örnek)
     apply_timing: bool = True       # kesirli örnek zamanlama ofseti
     timing_max: float = 0.5         # maks. kesirli gecikme (örnek)
+    # --- v0.7: gerçek SDR ön-uç (RX) bozulmaları (ör. ADRV9009) ---
+    apply_iq_imbalance: bool = True
+    iq_amp_max: float = 0.1         # genlik dengesizliği (±)
+    iq_phase_max_deg: float = 5.0   # faz dengesizliği (derece, ±)
+    apply_dc: bool = True
+    dc_max: float = 0.05            # DC ofset büyüklüğü (sinyal gücüne göre)
 
 
 @dataclass

@@ -52,10 +52,44 @@ BPSK, QPSK, 8PSK, 16QAM, 64QAM, 2FSK, 4FSK, GFSK, OOK, AM-DSB, FM
 (Lai et al. 2025 sayısal seti + TEKNOFEST analog/sayısal ayrımı + ISM'de sık
 görülen GFSK/OOK.)
 
-## Kanal gerçekçiliği (v0.6)
+## Kanal gerçekçiliği (v0.6–v0.7)
 Her çerçeveye uygulanır (config'den kapatılabilir): çok-yollu Rayleigh sönümleme,
-kesirli örnek zamanlama ofseti, taşıyıcı frekans kayması (CFO), rastgele faz, AWGN.
+kesirli örnek zamanlama ofseti, taşıyıcı frekans kayması (CFO), rastgele faz,
+**alıcı IQ dengesizliği** ve **DC ofset** (gerçek SDR ön-ucu, ör. ADRV9009), AWGN.
 Bu, veriyi sahaya ve ADALM-Pluto kayıtlarına yaklaştırır.
+
+## Dağıtıma hazır tahmin (v0.7)
+`amr/predict.py` → `Predictor`: ham bir I/Q kaydından doğrudan sonuç verir
+(TEKNOFEST ED "parametre çıkarımı" görevine karşılık):
+```python
+from amr.predict import Predictor
+p = Predictor("models/trimodal_resnet18.pt", "models/feature_scaler.npz")
+r = p.predict(iq_complex)   # modulation, confidence, analog, carrier_offset,
+                            # occupied_bw_99, rel_power_db, uncertain, top3
+```
+- Güven eşiğin altındaysa `uncertain=True` → sahada gürültü/bilinmeyeni
+  körü körüne etiketlememek için kritik.
+- Hız/boyut: 3.25M parametre, 13 MB, ~3.8 ms/çerçeve (CPU) — hafif, saha uyumlu.
+```bash
+python scripts/predict_demo.py    # tahmin arayüzü demosu
+python scripts/benchmark.py       # parametre/boyut/gecikme
+```
+
+## Dağıtım: ONNX export (v0.9)
+Eğitilen modeli PyTorch'suz hedeflerde (ZCU102/ARM vb.) çalıştırmak için:
+```bash
+python scripts/export_onnx.py --model models/trimodal_resnet18.pt
+```
+Tek dosyalı `models/trimodal.onnx` (gömülü ağırlık, ~13 MB) üretir ve PyTorch ile
+sayısal eşleşmeyi onnxruntime ile doğrular (fark ~1e-6). Girişler: `iq` (N×2×1024),
+`image` (N×1×32×32), `features` (N×15); çıkışlar: `mod_logits`, `ana_logits`.
+
+## Eğitim ipuçları (GPU / çökmeye dayanıklı)
+- `train_trimodal.py` GPU'yu **otomatik algılar** (`Cihaz: cuda/cpu`).
+- Her epoch sonunda checkpoint yazılır; kopma olursa `--resume` ile devam eder.
+- Tam veri seti (211k) CPU'da saatler sürer → **`COLAB.md`**'deki ücretsiz GPU
+  yolunu kullan (dakikalar). `--skip-bimodal` tek model eğitir (yarı süre),
+  CPU'da `--bs 256` bs=64'ten hızlıdır.
 
 ## Veri formatı
 `amr_dataset.npz` içinde:
@@ -75,6 +109,8 @@ Bu, veriyi sahaya ve ADALM-Pluto kayıtlarına yaklaştırır.
 - [x] Multimodal ResNet-18 (I/Q ⊕ DSP füzyonu) + hafif CNN baseline + eğitim/değerlendirme
 - [ ] Yıldız-kümesi görüntüsü 2B dalı (yüksek SNR mertebe ayrımını güçlendirmek için)
 - [ ] ResNet-50 karşılaştırması + tam veri seti ile GPU eğitimi
+- [x] SDR ön-uç bozulmaları (IQ dengesizliği + DC) + dağıtıma hazır Predictor
+- [x] GPU eğitimi + checkpoint/resume; ONNX export (ZCU102/ARM dağıtımı)
 - [ ] ADALM-Pluto ile gerçek RF doğrulama (donanım hazır olunca)
 
 ## Çalıştırma sırası
@@ -101,11 +137,14 @@ gerçek ResNet-18 topolojisine (`ConstResNet18`) yükseltildi.
 | Çift-modal (I/Q ⊕ DSP) | %78.7 |
 | Üç-modal — gerçek ResNet-18 | **%82.0** |
 
-**v0.6 — gerçekçi kanal (fading+timing), 11 sınıf, 17.600 örnek (CPU):**
+**v0.7 — gerçekçi kanal + SDR ön-uç (fading+timing+IQ dengesizliği+DC), 11 sınıf:**
 | Yöntem | Doğruluk |
 |---|---|
 | Geleneksel DSP + Random Forest | %61.4 |
-| **Üç-modal — gerçek ResNet-18** | **%75.1** |
+| **Üç-modal — gerçek ResNet-18** | **%75.2** |
+
+- IQ dengesizliği + DC ofset eklenmesine rağmen doğruluk korundu (%75.1→%75.2)
+  → model gerçek SDR ön-uç artefaktlarına **dayanıklı** öğrendi.
 
 - Gerçekçi bozulmalar altında derin modelin DSP'ye üstünlüğü **büyüyor**
   (fark +12.5 → +13.7). Sönümleme/zamanlama el-yapımı kümülanları daha çok vuruyor.

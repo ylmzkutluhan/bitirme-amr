@@ -14,3 +14,7 @@ venv/
 
 # Eğitilmiş modeller (büyük; eğitimle yeniden üretilir)
 *.pt
+
+# ONNX dışa aktarım
+*.onnx
+*.onnx.data
