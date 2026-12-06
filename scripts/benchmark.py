@@ -18,6 +18,7 @@ from amr.models import TriModalNet
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="models/trimodal_resnet18.pt")
+    ap.add_argument("--onnx", default="", help="verilirse ONNX modelinin gecikmesi de olculur")
     ap.add_argument("--n", type=int, default=200)
     a = ap.parse_args()
 
@@ -41,8 +42,24 @@ def main():
         for _ in range(a.n):
             model(xi, xg, xf)
         dt = (time.time() - t0) / a.n * 1000
-    print(f"  Cikarim gecikmesi: {dt:.2f} ms/cerceve (CPU, tek cerceve)")
+    print(f"  Cikarim gecikmesi: {dt:.2f} ms/cerceve (PyTorch CPU, tek cerceve)")
     print(f"  Verim            : {1000/dt:.0f} cerceve/s")
+
+    # --- İstege bagli: ONNX Runtime gecikmesi ---
+    if a.onnx:
+        import onnxruntime as ort
+        sess = ort.InferenceSession(a.onnx, providers=["CPUExecutionProvider"])
+        feeds = {"iq": xi.numpy(), "image": xg.numpy(), "features": xf.numpy()}
+        for _ in range(10):
+            sess.run(None, feeds)                  # ısınma
+        t0 = time.time()
+        for _ in range(a.n):
+            sess.run(None, feeds)
+        dto = (time.time() - t0) / a.n * 1000
+        osize = os.path.getsize(a.onnx) / 1e6
+        print(f"\nONNX ({os.path.basename(a.onnx)}, {osize:.1f} MB):")
+        print(f"  Cikarim gecikmesi: {dto:.2f} ms/cerceve (ONNX Runtime CPU)")
+        print(f"  Verim            : {1000/dto:.0f} cerceve/s")
 
 
 if __name__ == "__main__":

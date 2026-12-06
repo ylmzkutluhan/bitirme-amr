@@ -84,6 +84,17 @@ Tek dosyalı `models/trimodal.onnx` (gömülü ağırlık, ~13 MB) üretir ve Py
 sayısal eşleşmeyi onnxruntime ile doğrular (fark ~1e-6). Girişler: `iq` (N×2×1024),
 `image` (N×1×32×32), `features` (N×15); çıkışlar: `mod_logits`, `ana_logits`.
 
+## Saha güvenliği: gürültü/bilinmeyen reddi (v0.10)
+Sahada gürültüyü veya bilinmeyen sinyali körü körüne etiketlememek için güven
+eşiğiyle reddetme. Yeniden eğitim gerektirmez:
+```bash
+python scripts/evaluate_rejection.py --model models/trimodal_resnet18.pt
+```
+Saf gürültüyü modele verip güven dağılımını çıkarır, doğruluk-vs-kapsama eğrisini
+ve çeşitli eşiklerde (gürültü reddi / sinyal tutma / tutulan doğruluk) tablosunu
+üretir → uygun operasyonel eşik seçilir. ONNX çıkarımı PyTorch'tan ~3 kat hızlı
+(`benchmark.py --onnx models/trimodal.onnx` ile ölçülür).
+
 ## Eğitim ipuçları (GPU / çökmeye dayanıklı)
 - `train_trimodal.py` GPU'yu **otomatik algılar** (`Cihaz: cuda/cpu`).
 - Her epoch sonunda checkpoint yazılır; kopma olursa `--resume` ile devam eder.
@@ -111,7 +122,14 @@ sayısal eşleşmeyi onnxruntime ile doğrular (fark ~1e-6). Girişler: `iq` (N�
 - [ ] ResNet-50 karşılaştırması + tam veri seti ile GPU eğitimi
 - [x] SDR ön-uç bozulmaları (IQ dengesizliği + DC) + dağıtıma hazır Predictor
 - [x] GPU eğitimi + checkpoint/resume; ONNX export (ZCU102/ARM dağıtımı)
+- [x] Gürültü/bilinmeyen reddi + güven kalibrasyonu (saha güvenliği)
+- [ ] Değişken sembol hızı / bilinmeyen bant genişliği (gerçekçilik)
 - [ ] ADALM-Pluto ile gerçek RF doğrulama (donanım hazır olunca)
+
+## Tam veri seti sonucu (211.200 örnek, RTX 4050 GPU)
+Üç-modal (gerçek ResNet-18), gerçekçi kanal (fading+timing), 11 sınıf:
+test doğruluğu **%84.5**, analog/sayısal **%99.5** (DSP+RF baseline %64.1).
+GPU'da ~21–32 s/epoch. ONNX Runtime çıkarımı ~1.4 ms/çerçeve (PyTorch'un ~3 katı hızlı).
 
 ## Çalıştırma sırası
 ```bash
